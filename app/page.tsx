@@ -1434,7 +1434,7 @@ function PanelHeader({
       </div>
       <div className="flex flex-shrink-0 flex-wrap items-end gap-4 xl:justify-end">
         {liveFilter && <LiveFilter {...liveFilter} />}
-        <DateRangeFilter applied={filter} onApply={onApplyFilter} loading={loading} />
+        <DateRangeFilter key={JSON.stringify(filter)} applied={filter} onApply={onApplyFilter} loading={loading} />
       </div>
     </div>
   );
@@ -1989,6 +1989,25 @@ function setPanelInUrl(key: string) {
   panelListeners.forEach((listener) => listener());
 }
 
+// O período escolhido fica guardado na aba do navegador, pra recarregar a página manter o
+// mesmo filtro. Uma aba nova começa no período padrão.
+const FILTER_KEY = "silhouette-filtro";
+function saveFilter(filter: FilterState) {
+  try {
+    sessionStorage.setItem(FILTER_KEY, JSON.stringify(filter));
+  } catch {
+    // Sem armazenamento no navegador, o filtro vale só até recarregar.
+  }
+}
+function readSavedFilter(): FilterState | null {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(FILTER_KEY) ?? "") as FilterState;
+    return resolveFilter(saved) ? saved : null;
+  } catch {
+    return null;
+  }
+}
+
 export default function Home() {
   const [data, setData] = useState<DashboardData | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -2012,6 +2031,7 @@ export default function Home() {
     customUntil: "",
   });
   const filterRef = useRef(filter);
+  const manualFilter = useRef(false);
   const staleRetries = useRef(0);
 
   const load = useCallback(async (fresh: boolean) => {
@@ -2078,8 +2098,14 @@ export default function Home() {
   }, [load]);
 
   useEffect(() => {
-    // Carga inicial: o load só altera estado depois da resposta da API.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    // Carga inicial, já com o período guardado. O load só altera estado depois da resposta da API.
+    const saved = readSavedFilter();
+    if (saved) {
+      filterRef.current = saved;
+      manualFilter.current = true;
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setFilter(saved);
+    }
     load(false);
   }, [load]);
 
@@ -2097,11 +2123,11 @@ export default function Home() {
     return () => clearInterval(tick);
   }, []);
 
-  const manualFilter = useRef(false);
   const applyFilter = (next: FilterState, manual = true) => {
     if (manual) manualFilter.current = true;
     filterRef.current = next;
     setFilter(next);
+    if (manual) saveFilter(next);
     setStale(true);
     setRefreshing(true);
     load(false);
