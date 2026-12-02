@@ -1956,6 +1956,9 @@ function friendlyError(e: unknown) {
   if (/request limit|rate limit|too many calls/i.test(message)) {
     return "A Meta limitou temporariamente as consultas desta conta de anúncios. O dashboard volta a atualizar sozinho em alguns minutos.";
   }
+  if (/failed to fetch|load failed|networkerror/i.test(message)) {
+    return "A conexão caiu antes de a consulta terminar. O dashboard tenta de novo sozinho; se continuar, recarregue a página.";
+  }
   return message ? `Erro ao carregar: ${message}` : "Erro ao carregar os dados.";
 }
 
@@ -2033,8 +2036,11 @@ export default function Home() {
   const filterRef = useRef(filter);
   const manualFilter = useRef(false);
   const staleRetries = useRef(0);
+  const latestLoad = useRef(0);
 
   const load = useCallback(async (fresh: boolean) => {
+    // Resposta de um pedido antigo (ex.: o filtro mudou enquanto ele carregava) é ignorada.
+    const loadId = ++latestLoad.current;
     const start = performance.now();
     let nextDelay = REFRESH_INTERVAL_MS;
     try {
@@ -2050,6 +2056,7 @@ export default function Home() {
         }
       }
       const json = await fetchDashboard(isDefault ? null : resolveFilter(filterRef.current), fresh);
+      if (loadId !== latestLoad.current) return;
       setError(null);
       // Nunca troca dados mais novos por uma cópia mais antiga do mesmo período.
       setData((current) =>
@@ -2070,6 +2077,7 @@ export default function Home() {
       staleRetries.current = isStale ? staleRetries.current + 1 : 0;
       if (isStale && staleRetries.current <= MAX_STALE_RETRIES) nextDelay = STALE_RETRY_MS;
     } catch (e) {
+      if (loadId !== latestLoad.current) return;
       setError(friendlyError(e));
       // Sem nada na tela, mostra os últimos dados salvos neste navegador.
       setData((current) => current ?? readLastData());
@@ -2077,10 +2085,12 @@ export default function Home() {
       staleRetries.current += 1;
       if (staleRetries.current <= 2) nextDelay = 8 * 1000;
     } finally {
-      setLoading(false);
-      setRefreshing(false);
-      setStale(false);
-      setLastLoadAt(Date.now() - (REFRESH_INTERVAL_MS - nextDelay));
+      if (loadId === latestLoad.current) {
+        setLoading(false);
+        setRefreshing(false);
+        setStale(false);
+        setLastLoadAt(Date.now() - (REFRESH_INTERVAL_MS - nextDelay));
+      }
     }
   }, []);
 

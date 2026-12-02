@@ -307,11 +307,15 @@ async function fetchMetaAdLevel(account: Account, range: DateRange) {
     level: "ad",
     fields:
       `ad_id,ad_name,adset_id,adset_name,campaign_id,campaign_name,spend,impressions,reach,${RESULT_FIELDS},video_p25_watched_actions,video_p50_watched_actions,video_p75_watched_actions,video_p100_watched_actions`,
-    filtering: campaignFilter(account),
+    // Sem o filtro de impressões a Meta devolve uma linha zerada para cada anúncio sem
+    // veiculação no período (a maioria deles), o que multiplica as páginas da consulta.
+    filtering: JSON.stringify([
+      { field: "campaign.id", operator: "IN", value: Object.keys(account.campaigns) },
+      { field: "ad.impressions", operator: "GREATER_THAN", value: 0 },
+    ]),
     time_range: JSON.stringify(range),
     limit: "500",
   });
-  // A Meta devolve linha zerada para anúncio sem veiculação no período.
   return rows.filter((r) => parseFloat(r.spend || "0") > 0 || parseFloat(r.impressions || "0") > 0);
 }
 
@@ -684,6 +688,9 @@ function translateStatus(status: string | undefined) {
   return STATUS_LABELS[status] || status;
 }
 
+const ENTITY_CHUNK = 100;
+const ENTITY_PARALLEL = 5;
+
 // Status e prévia são buscados só dos IDs que têm insight no período, em vez de
 // escanear a conta inteira (bem mais lento).
 async function fetchEntities(account: Account, edge: "adsets" | "ads", ids: string[]) {
@@ -695,16 +702,29 @@ async function fetchEntities(account: Account, edge: "adsets" | "ads", ids: stri
       ? "id,effective_status,preview_shareable_link," +
         `creative.thumbnail_width(600).thumbnail_height(600){instagram_permalink_url,thumbnail_url,${CREATIVE_IMAGE_FIELDS}}`
       : "id,effective_status";
-  const rows = await metaGet<{
+  type EntityRow = {
     id: string;
     effective_status?: string;
     preview_shareable_link?: string;
     creative?: CreativeImageInfo & { instagram_permalink_url?: string };
-  }>(account, edge, {
-    fields,
-    filtering: JSON.stringify([{ field: "id", operator: "IN", value: ids }]),
-    limit: "500",
-  });
+  };
+  // Em períodos longos são mais de mil anúncios: pedidos de uma vez, a Meta recusa
+  // ("reduce the amount of data") ou demora dezenas de segundos. Vão em lotes paralelos.
+  const chunks: string[][] = [];
+  for (let i = 0; i < ids.length; i += ENTITY_CHUNK) chunks.push(ids.slice(i, i + ENTITY_CHUNK));
+  const rows: EntityRow[] = [];
+  for (let i = 0; i < chunks.length; i += ENTITY_PARALLEL) {
+    const results = await Promise.all(
+      chunks.slice(i, i + ENTITY_PARALLEL).map((chunk) =>
+        metaGet<EntityRow>(account, edge, {
+          fields,
+          filtering: JSON.stringify([{ field: "id", operator: "IN", value: chunk }]),
+          limit: "500",
+        })
+      )
+    );
+    rows.push(...results.flat());
+  }
 
   // Imagem no formato real para a prévia ampliada (a miniatura vem recortada em quadrado).
   const creatives = rows.map((r) => r.creative).filter((c): c is CreativeImageInfo => !!c);
